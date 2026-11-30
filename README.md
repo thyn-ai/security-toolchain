@@ -25,6 +25,7 @@ Three files, no copied scanner configuration:
 
 ```yaml
 # .pre-commit-config.yaml
+# x-release-please-start-version
 default_install_hook_types: [pre-commit, pre-push]
 repos:
   # thyn-security-toolchain:begin
@@ -43,10 +44,12 @@ repos:
       - id: trivy-config
       - id: security-fix-deps
   # thyn-security-toolchain:end
+# x-release-please-end
 ```
 
 ```yaml
 # .github/workflows/security.yml
+# x-release-please-start-version
 on:
   pull_request:
   merge_group:
@@ -57,6 +60,7 @@ jobs:
     uses: thyn-ai/security-toolchain/.github/workflows/security-full.yml@<sha> # v0.1.18
     permissions: { contents: read, security-events: write, pull-requests: read, actions: read }
     with: { overlay: python-uv, mode: advisory }
+# x-release-please-end
 ```
 
 ```text
@@ -313,10 +317,19 @@ it enforces, and a bounded run of all of them is a job in `self-test.yml`. Postu
 by [OpenSSF Scorecard](https://scorecard.dev/viewer/?uri=github.com/thyn-ai/security-toolchain)
 (`scorecard.yml`, weekly and on every push to `main`).
 
-Releasing: bump `version` in `pyproject.toml` and `__init__.py` and the two pins in this
-README, merge, tag `vX.Y.Z` on the merged commit, publish the release. The reusable workflows
-carry no version of their own to bump. `propagate.yml` (or `scripts/propagate.py`) opens the
-pin-bump pull requests across the fleet -- see the next section for what the workflow needs.
+Releasing is automatic through `release-please.yml`, `release-please-config.json` and
+`.release-please-manifest.json`. On every push to `main`, release-please opens or updates one
+`chore(release): vX.Y.Z` pull request from the Conventional Commits since the previous tag. Its
+Python strategy updates `pyproject.toml` and `thyn_security_toolchain/__init__.py`; the two marked
+YAML blocks above keep this README's pins in lockstep, and `CHANGELOG.md` records the release.
+The release PR passes codna and every required check before an ordinary protected merge. That
+merge creates the tag and GitHub Release, then `propagate.yml` opens the fleet pin-bump PRs. No
+manual tag or Release is part of the flow.
+
+The workflow uses a short-lived `algenta-sdk-sync` App token scoped to this repository. If the App
+is not installed here or `ALGENTA_SDK_SYNC_APP_ID` / `ALGENTA_SDK_SYNC_APP_PRIVATE_KEY` is absent,
+it reports a green configuration skip and does nothing; the owner must complete that one-time
+setup and reconcile the workflow. Real release failures fail the run.
 
 ## Running propagate from GitHub Actions
 
