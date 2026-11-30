@@ -330,9 +330,11 @@ def _owns_auto_merge(pr: dict, actor: str) -> bool:
     request = pr.get("autoMergeRequest")
     if not request:
         return False
-    login = (request.get("enabledBy") or {}).get("login", "")
+    enabled_by = request.get("enabledBy") or {}
+    login = enabled_by.get("login", "")
     slug = actor.removesuffix("[bot]")
-    return login in {actor, slug, f"app/{slug}"}
+    expected_type = "Bot" if actor.endswith("[bot]") else "User"
+    return enabled_by.get("__typename") == expected_type and login in {actor, slug, f"app/{slug}"}
 
 
 def _check_auto_merge_head(pr: dict, expected: str) -> None:

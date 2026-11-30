@@ -369,6 +369,15 @@ def test_propagation_leaves_another_actors_arm_untouched(monkeypatch):
     assert [name for name, _ in calls] == ["read"]
 
 
+def test_propagation_does_not_confuse_a_human_with_the_app_slug(monkeypatch):
+    theirs = {"enabledBy": {"login": "algenta-sdk-sync", "__typename": "User"}}
+    calls = _run_auto_merge(
+        monkeypatch,
+        [{"isMergeQueueEnabled": True, "mergeStateStatus": "CLEAN", "autoMergeRequest": theirs}],
+    )
+    assert [name for name, _ in calls] == ["read"]
+
+
 def test_propagation_existing_queue_entry_is_an_idempotent_no_op(monkeypatch):
     calls = _run_auto_merge(
         monkeypatch,
