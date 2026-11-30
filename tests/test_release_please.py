@@ -77,7 +77,6 @@ def test_credentials_are_boolean_checked_and_scoped_to_this_repository():
         "repositories": "security-toolchain",
         "permission-contents": "write",
         "permission-pull-requests": "write",
-        "permission-issues": "write",
         "permission-metadata": "read",
     }
     skip = next(step for step in STEPS if step["name"].startswith("Explain the skip"))
