@@ -156,3 +156,7 @@ def test_changelog_is_ready_for_the_first_automated_entry():
     assert "Keep a Changelog" in changelog and "Semantic Versioning" in changelog
     assert "Entries after 0.1.17 are written by" in changelog
     assert "[Unreleased]" not in changelog
+    assert len(re.findall(r"^# ", changelog, re.M)) == 1
+    assert not re.search(r"^## Changelog$", changelog, re.M)
+    if "## [" in changelog:
+        assert changelog.index("All notable changes") < changelog.index("## [")
