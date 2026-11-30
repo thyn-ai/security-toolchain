@@ -94,6 +94,15 @@
       "expect": {"calls": ["read", "enable", "read"], "outcome": "auto-merge (squash) enabled with the exact head guard"}
     },
     {
+      "name": "a concurrent queue enable by this App is an idempotent success",
+      "enable_error": true,
+      "reads": [
+        {"isMergeQueueEnabled": true, "mergeStateStatus": "BLOCKED"},
+        {"isMergeQueueEnabled": true, "mergeStateStatus": "BLOCKED", "autoMergeRequest": {"enabledBy": {"login": "algenta-sdk-sync", "__typename": "Bot"}}}
+      ],
+      "expect": {"calls": ["read", "enable", "read"], "outcome": "waiting for required checks before the merge queue"}
+    },
+    {
       "name": "an enable failure without an auto-merge is explicit",
       "enable_error": true,
       "reads": [
