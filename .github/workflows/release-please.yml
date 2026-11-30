@@ -70,9 +70,9 @@ jobs:
           private-key: ${{ secrets.ALGENTA_SDK_SYNC_APP_PRIVATE_KEY }}
           owner: thyn-ai
           repositories: security-toolchain
+          # GitHub's label API accepts pull-requests:write; issues:write is not granted here.
           permission-contents: write
           permission-pull-requests: write
-          permission-issues: write
           permission-metadata: read
 
       - name: Ensure the release lifecycle labels exist
