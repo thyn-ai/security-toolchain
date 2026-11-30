@@ -3,7 +3,9 @@
 # once every ruleset requirement on the base branch is met -- the `codna review` status check and
 # this repository's required checks. Nothing here bypasses or replaces that gate. The merge is
 # attributed to the org's algenta-sdk-sync App, so the `push` workflows on the default branch run
-# afterwards (a GITHUB_TOKEN merge would not start them).
+# afterwards (a GITHUB_TOKEN merge would not start them). On a merge-queue branch the called
+# workflow keeps an exact-head arm while checks are pending and uses enqueuePullRequest when ready;
+# it recovers its own inert arm without disabling another actor's auto-merge.
 # Managed by thyn-ai/security-toolchain (propagate re-renders this file on each release, keeping
 # your `auto_merge_majors` choice). Change `auto_merge_majors`
 # here to let semver-major updates through as well; by default a major stays open for a human

@@ -29,7 +29,7 @@ default_install_hook_types: [pre-commit, pre-push]
 repos:
   # thyn-security-toolchain:begin
   - repo: https://github.com/thyn-ai/security-toolchain
-    rev: v0.1.17
+    rev: v0.1.18
     hooks:
       - id: gitleaks-staged
       - id: opengrep-changed
@@ -54,7 +54,7 @@ on:
     branches: [main]
 jobs:
   full:
-    uses: thyn-ai/security-toolchain/.github/workflows/security-full.yml@<sha> # v0.1.17
+    uses: thyn-ai/security-toolchain/.github/workflows/security-full.yml@<sha> # v0.1.18
     permissions: { contents: read, security-events: write, pull-requests: read, actions: read }
     with: { overlay: python-uv, mode: advisory }
 ```
@@ -131,6 +131,14 @@ auto-merge would complete on green CI alone.
   changes (`synchronize`, whoever pushed) and when codna's latest verdict is not an approval of
   the current head with zero unresolved threads; codna's approval of the new head re-arms it. An
   auto-merge a human (or another App) enabled is never touched, in either direction.
+* A base branch with a **merge queue** needs an explicit queue operation once checks pass:
+  `gh pr merge --auto` alone can leave an inert `autoMergeRequest` (algenta-sdk #230/#236/#237).
+  Non-queue auto-merge passes `--match-head-commit`; a new queue arm uses an explicit
+  `enablePullRequestAutoMerge` mutation with its merge method and `expectedHeadOid`, then calls
+  `enqueuePullRequest` with that head when queue-ready. Pending checks retain normal
+  exact-head auto-merge; an existing queue entry is a no-op. This App's inert arm is recovered
+  without disabling it, while another actor's arm is left untouched. The queue chooses the merge
+  strategy for queued pull requests.
 * Skipped, each with a `::notice`: a pull request not opened by `dependabot[bot]`, a
   `pull_request_target` event not triggered by it, a review event that is not codna's (any
   account can review a public repository's pull request; the caller's `if:` keeps every other
