@@ -76,6 +76,33 @@
       "expect": {"calls": ["read"], "outcome": "already in the merge queue"}
     },
     {
+      "name": "a concurrent human enable error is recovered by re-reading ownership",
+      "enable_error": true,
+      "reads": [
+        {"isMergeQueueEnabled": true, "mergeStateStatus": "CLEAN"},
+        {"isMergeQueueEnabled": true, "mergeStateStatus": "CLEAN", "autoMergeRequest": {"enabledBy": {"login": "0xamlab", "__typename": "User"}}}
+      ],
+      "expect": {"calls": ["read", "enable", "read"], "outcome": "left auto-merge enabled by 0xamlab untouched"}
+    },
+    {
+      "name": "a concurrent enable by this App is an idempotent success",
+      "enable_error": true,
+      "reads": [
+        {"isMergeQueueEnabled": false, "mergeStateStatus": "BLOCKED"},
+        {"isMergeQueueEnabled": false, "mergeStateStatus": "BLOCKED", "autoMergeRequest": {"enabledBy": {"login": "algenta-sdk-sync", "__typename": "Bot"}}}
+      ],
+      "expect": {"calls": ["read", "enable", "read"], "outcome": "auto-merge (squash) enabled with the exact head guard"}
+    },
+    {
+      "name": "an enable failure without an auto-merge is explicit",
+      "enable_error": true,
+      "reads": [
+        {"isMergeQueueEnabled": true, "mergeStateStatus": "BLOCKED"},
+        {"isMergeQueueEnabled": true, "mergeStateStatus": "BLOCKED"}
+      ],
+      "expect": {"calls": ["read", "enable", "read"], "exit_code": 1, "outcome": "the enable operation failed and no auto-merge was recorded"}
+    },
+    {
       "name": "a stale head refuses every write",
       "reads": [
         {"headRefOid": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "isMergeQueueEnabled": true, "mergeStateStatus": "CLEAN"}

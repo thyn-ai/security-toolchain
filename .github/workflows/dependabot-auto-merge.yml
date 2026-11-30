@@ -635,18 +635,28 @@ jobs:
           pr_id="$(field '.id')"
           [ -n "$pr_id" ] || fail "the pull request has no GraphQL node id"
           if [ "$(field '.autoMergeRequest == null')" = "true" ]; then
+            enable_failed=false
             if [ "$(field '.isMergeQueueEnabled')" = "true" ]; then
               # Do not let gh choose the queue arm's method: name both the method and the head.
-              gh api graphql -F id="$pr_id" -F head="$HEAD_SHA" -F method="$merge_method_enum" -f query="$enable_query" >/dev/null
+              if ! gh api graphql -F id="$pr_id" -F head="$HEAD_SHA" -F method="$merge_method_enum" -f query="$enable_query" >/dev/null; then
+                enable_failed=true
+              fi
             else
-              gh pr merge "$PR_NUMBER" -R "$GITHUB_REPOSITORY" --auto "--${MERGE_METHOD}" --match-head-commit "$HEAD_SHA"
+              if ! gh pr merge "$PR_NUMBER" -R "$GITHUB_REPOSITORY" --auto "--${MERGE_METHOD}" --match-head-commit "$HEAD_SHA"; then
+                enable_failed=true
+              fi
             fi
+            # A concurrent actor may have enabled auto-merge first. Re-read before deciding: its
+            # ownership, not an "already enabled" mutation error, determines the safe outcome.
             current="$(read_pr)"
             require_current_head
             [ "$(field '.state')" != "MERGED" ] || finish "merged after its requirements were already met"
             [ "$(field '.isInMergeQueue')" != "true" ] || finish "added to the merge queue"
             if [ "$(field '.autoMergeRequest != null')" = "true" ] && ! this_apps_arm; then
               finish "left auto-merge enabled by $(field '.autoMergeRequest.enabledBy.login // "another actor"') untouched"
+            fi
+            if [ "$(field '.autoMergeRequest == null')" = "true" ] && [ "$enable_failed" = "true" ]; then
+              fail "the enable operation failed and no auto-merge was recorded"
             fi
             this_apps_arm || fail "the enable operation returned without recording this App's auto-merge"
           fi
