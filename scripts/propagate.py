@@ -21,7 +21,9 @@ For each repository this opens ONE pull request that touches only:
 Existing ``overlay``/``mode`` choices in a security caller are preserved and only its pin
 moves; the auto-merge caller is re-rendered from its template with the ``auto_merge_majors``
 choice it already carries. Repositories that are mirrored from elsewhere declare ``sync_safe_paths``
-and the script refuses to write outside them.
+and the script refuses to write outside them. New fan-out pull requests use exact-head auto-merge;
+merge-queue repositories get an explicit squash/head arm and an enqueue when ready, with another
+actor's auto-merge left untouched and mutation failures verified rather than ignored.
 
 Runs anywhere ``gh`` is authenticated (a laptop, or propagate.yml with a token).
 """
@@ -271,6 +273,138 @@ def plan(repo_dir: Path, cfg: dict, defaults: dict, tag: str, sha: str) -> list[
     return changes
 
 
+_QUEUE_READY_STATES = {"CLEAN", "HAS_HOOKS", "UNSTABLE"}
+_ENABLE_AUTO_MERGE_QUERY = """
+mutation($id: ID!, $head: GitObjectID!) {
+  enablePullRequestAutoMerge(
+    input: {pullRequestId: $id, mergeMethod: SQUASH, expectedHeadOid: $head}
+  ) { clientMutationId }
+}
+"""
+_ENQUEUE_QUERY = """
+mutation($id: ID!, $head: GitObjectID!) {
+  enqueuePullRequest(input: {pullRequestId: $id, expectedHeadOid: $head}) {
+    mergeQueueEntry { id state position }
+  }
+}
+"""
+_READ_AUTO_MERGE_QUERY = """
+query($id: ID!) {
+  node(id: $id) {
+    ... on PullRequest {
+      id state headRefOid isMergeQueueEnabled isInMergeQueue mergeStateStatus
+      autoMergeRequest { enabledBy { login __typename } }
+      mergeQueueEntry { id state position }
+    }
+  }
+}
+"""
+
+
+def _read_auto_merge_pr(url: str, cwd: Path | None) -> dict:
+    identity = json.loads(sh(["gh", "pr", "view", url, "--json", "id"], cwd=cwd))
+    pr_id = identity.get("id")
+    if not pr_id:
+        raise SystemExit(f"{url} has no GraphQL pull request id")
+    response = json.loads(
+        sh(
+            ["gh", "api", "graphql", "-f", f"id={pr_id}", "-f", f"query={_READ_AUTO_MERGE_QUERY}"],
+            cwd=cwd,
+        )
+    )
+    pr = response.get("data", {}).get("node")
+    if not isinstance(pr, dict):
+        raise SystemExit(f"could not read {url} through GraphQL")
+    return pr
+
+
+def _attempt(command: list[str], cwd: Path | None) -> str | None:
+    try:
+        sh(command, cwd=cwd)
+    except SystemExit as exc:
+        return str(exc)
+    return None
+
+
+def _owns_auto_merge(pr: dict, actor: str) -> bool:
+    request = pr.get("autoMergeRequest")
+    if not request:
+        return False
+    enabled_by = request.get("enabledBy") or {}
+    login = enabled_by.get("login", "")
+    slug = actor.removesuffix("[bot]")
+    expected_type = "Bot" if actor.endswith("[bot]") else "User"
+    return enabled_by.get("__typename") == expected_type and login in {actor, slug, f"app/{slug}"}
+
+
+def _check_auto_merge_head(pr: dict, expected: str) -> None:
+    actual = pr.get("headRefOid")
+    if actual != expected:
+        raise SystemExit(
+            f"pull request head changed from {expected} to {actual}; "
+            "refusing to enable or enqueue a different head"
+        )
+
+
+def enable_auto_merge(url: str, actor: str, cwd: Path | None = None) -> None:
+    """Arm a fan-out pull request without losing a merge queue or racing its head."""
+    pr = _read_auto_merge_pr(url, cwd)
+    head = pr["headRefOid"]
+    if pr["state"] == "MERGED" or pr["isInMergeQueue"]:
+        return
+    if pr["state"] != "OPEN":
+        raise SystemExit(f"{url} is not open")
+    if pr.get("autoMergeRequest") and not _owns_auto_merge(pr, actor):
+        return
+
+    if not pr.get("autoMergeRequest"):
+        if pr["isMergeQueueEnabled"]:
+            command = [
+                "gh",
+                "api",
+                "graphql",
+                "-f",
+                f"id={pr['id']}",
+                "-f",
+                f"head={head}",
+                "-f",
+                f"query={_ENABLE_AUTO_MERGE_QUERY}",
+            ]
+        else:
+            command = ["gh", "pr", "merge", "--auto", "--squash", "--match-head-commit", head, url]
+        error = _attempt(command, cwd)
+        pr = _read_auto_merge_pr(url, cwd)
+        if pr["state"] == "MERGED" or pr["isInMergeQueue"]:
+            return
+        _check_auto_merge_head(pr, head)
+        if not pr.get("autoMergeRequest"):
+            raise SystemExit(f"could not enable auto-merge for {url}: {error or 'no arm recorded'}")
+        if not _owns_auto_merge(pr, actor):
+            return
+
+    if not pr["isMergeQueueEnabled"] or pr["mergeStateStatus"] not in _QUEUE_READY_STATES:
+        return
+    error = _attempt(
+        [
+            "gh",
+            "api",
+            "graphql",
+            "-f",
+            f"id={pr['id']}",
+            "-f",
+            f"head={head}",
+            "-f",
+            f"query={_ENQUEUE_QUERY}",
+        ],
+        cwd,
+    )
+    pr = _read_auto_merge_pr(url, cwd)
+    if pr["state"] == "MERGED" or pr["isInMergeQueue"]:
+        return
+    _check_auto_merge_head(pr, head)
+    raise SystemExit(f"could not enqueue {url}: {error or 'no queue entry recorded'}")
+
+
 def propagate(
     name: str, cfg: dict, defaults: dict, tag: str, sha: str, args: argparse.Namespace
 ) -> str:
@@ -332,7 +466,7 @@ def propagate(
             cwd=repo_dir,
         )
         if cfg.get("auto_merge", defaults.get("auto_merge", False)) and not args.no_auto_merge:
-            sh(["gh", "pr", "merge", "--auto", "--squash", url], cwd=repo_dir, check=False)
+            enable_auto_merge(url, actor=args.git_user, cwd=repo_dir)
         return f"{name}: {url}"
 
 

@@ -305,8 +305,8 @@ def test_enable_uses_the_app_token_exact_head_and_the_queue_mutation():
     assert "enablePullRequestAutoMerge(" in run
     assert "input: {pullRequestId: $id, mergeMethod: $method, expectedHeadOid: $head}" in run
     assert "enqueuePullRequest(input: {pullRequestId: $id, expectedHeadOid: $head})" in run
-    assert '-F id="$pr_id" -F head="$HEAD_SHA" -F method="$merge_method_enum"' in run
-    assert '-F id="$pr_id" -F head="$HEAD_SHA" -f query="$enqueue_query"' in run
+    assert '-f id="$pr_id" -f head="$HEAD_SHA" -f method="$merge_method_enum"' in run
+    assert '-f id="$pr_id" -f head="$HEAD_SHA" -f query="$enqueue_query"' in run
     assert "isInMergeQueue" in run and "this_apps_arm" in run
     assert "--admin" not in run and "--delete-branch" not in run
     assert "--disable-auto" not in run, "queue recovery must not disable an actor's auto-merge"
@@ -829,11 +829,12 @@ def test_enable_command_sequence(case: dict, tmp_path: Path):
         args = call["args"]
         if queue:
             assert args[:2] == ["api", "graphql"]
-            variables = [args[i + 1] for i, arg in enumerate(args[:-1]) if arg == "-F"]
+            assert "-F" not in args
+            variables = [args[i + 1] for i, arg in enumerate(args[:-1]) if arg in {"-F", "-f"}]
             assert "id=PR_fixture" in variables
             assert f"head={'a' * 40}" in variables
             assert "method=SQUASH" in variables
-            query = next(args[i + 1] for i, arg in enumerate(args[:-1]) if arg == "-f")
+            query = next(arg for arg in args if arg.startswith("query="))
             assert "mergeMethod: $method" in query and "expectedHeadOid: $head" in query
         else:
             assert args[:2] == ["pr", "merge"]
@@ -841,10 +842,11 @@ def test_enable_command_sequence(case: dict, tmp_path: Path):
             assert args[args.index("--match-head-commit") + 1] == "a" * 40
     for call in (c for c in calls if c["operation"] == "enqueue"):
         args = call["args"]
-        variables = [args[i + 1] for i, arg in enumerate(args[:-1]) if arg == "-F"]
+        assert "-F" not in args
+        variables = [args[i + 1] for i, arg in enumerate(args[:-1]) if arg in {"-F", "-f"}]
         assert "id=PR_fixture" in variables
         assert f"head={'a' * 40}" in variables
-        query = next(args[i + 1] for i, arg in enumerate(args[:-1]) if arg == "-f")
+        query = next(arg for arg in args if arg.startswith("query="))
         assert "expectedHeadOid: $head" in query
     if rc == 0:
         assert f"head | `{'a' * 40}`" in summary

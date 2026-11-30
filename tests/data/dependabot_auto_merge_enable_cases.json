@@ -112,6 +112,31 @@
       "expect": {"calls": ["read", "enable", "read"], "exit_code": 1, "outcome": "the enable operation failed and no auto-merge was recorded"}
     },
     {
+      "name": "a head change after a verified enable enqueue is success",
+      "reads": [
+        {"isMergeQueueEnabled": true, "mergeStateStatus": "CLEAN"},
+        {"headRefOid": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "isMergeQueueEnabled": true, "isInMergeQueue": true, "mergeStateStatus": "CLEAN", "mergeQueueEntry": {"id": "MQE_fixture", "state": "QUEUED", "position": 1}}
+      ],
+      "expect": {"calls": ["read", "enable", "read"], "outcome": "added to the merge queue"}
+    },
+    {
+      "name": "a head change after a successful enqueue is success",
+      "reads": [
+        {"isMergeQueueEnabled": true, "mergeStateStatus": "CLEAN", "autoMergeRequest": {"enabledBy": {"login": "algenta-sdk-sync", "__typename": "Bot"}}},
+        {"headRefOid": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "isMergeQueueEnabled": true, "isInMergeQueue": true, "mergeStateStatus": "CLEAN", "mergeQueueEntry": {"id": "MQE_fixture", "state": "QUEUED", "position": 1}}
+      ],
+      "expect": {"calls": ["read", "enqueue", "read"], "outcome": "added to the merge queue with the exact head guard"}
+    },
+    {
+      "name": "a head change after a concurrent enqueue is verified before success",
+      "enqueue_error": true,
+      "reads": [
+        {"isMergeQueueEnabled": true, "mergeStateStatus": "CLEAN", "autoMergeRequest": {"enabledBy": {"login": "algenta-sdk-sync", "__typename": "Bot"}}},
+        {"headRefOid": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "isMergeQueueEnabled": true, "isInMergeQueue": true, "mergeStateStatus": "CLEAN", "mergeQueueEntry": {"id": "MQE_fixture", "state": "QUEUED", "position": 1}}
+      ],
+      "expect": {"calls": ["read", "enqueue", "read"], "outcome": "added to the merge queue by a concurrent request"}
+    },
+    {
       "name": "a stale head refuses every write",
       "reads": [
         {"headRefOid": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "isMergeQueueEnabled": true, "mergeStateStatus": "CLEAN"}

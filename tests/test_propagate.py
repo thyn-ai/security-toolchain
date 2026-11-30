@@ -228,6 +228,293 @@ def test_auto_merge_caller_regex_does_not_touch_the_security_caller_and_vice_ver
     assert not propagate._USES_RE.search(_auto_merge_caller(SHA_OLD, "v0.1.14"))
 
 
+def _auto_merge_pr(**overrides) -> dict:
+    pr = {
+        "id": "PR_fanout",
+        "state": "OPEN",
+        "headRefOid": SHA_NEW,
+        "isMergeQueueEnabled": False,
+        "isInMergeQueue": False,
+        "mergeStateStatus": "BLOCKED",
+        "autoMergeRequest": None,
+        "mergeQueueEntry": None,
+    }
+    pr.update(overrides)
+    return pr
+
+
+def _ours() -> dict:
+    return {"enabledBy": {"login": "algenta-sdk-sync", "__typename": "Bot"}}
+
+
+def _run_auto_merge(monkeypatch, reads: list[dict], **errors: bool) -> list[tuple[str, list[str]]]:
+    calls: list[tuple[str, list[str]]] = []
+    read_count = 0
+
+    def fake_sh(cmd: list[str], cwd: Path | None = None, check: bool = True) -> str:
+        nonlocal read_count
+        if cmd[:3] == ["gh", "pr", "view"]:
+            calls.append(("read", cmd))
+            return json.dumps({"id": "PR_fanout"})
+        if cmd[:3] == ["gh", "pr", "merge"]:
+            calls.append(("enable", cmd))
+            if errors.get("enable_error"):
+                raise SystemExit("fixture enable failure")
+            return ""
+        if cmd[:3] == ["gh", "api", "graphql"]:
+            query = next(arg for arg in cmd if arg.startswith("query="))
+            if "enablePullRequestAutoMerge(" in query:
+                calls.append(("enable", cmd))
+                if errors.get("enable_error"):
+                    raise SystemExit("fixture enable failure")
+            elif "enqueuePullRequest(" in query:
+                calls.append(("enqueue", cmd))
+                if errors.get("enqueue_error"):
+                    raise SystemExit("fixture enqueue failure")
+            else:
+                pr = _auto_merge_pr(**reads[min(read_count, len(reads) - 1)])
+                read_count += 1
+                return json.dumps({"data": {"node": pr}})
+            return ""
+        raise AssertionError(f"unexpected gh command: {cmd}")
+
+    monkeypatch.setattr(propagate, "sh", fake_sh)
+    propagate.enable_auto_merge(
+        "https://github.com/thyn-ai/example/pull/1", "algenta-sdk-sync[bot]"
+    )
+    return calls
+
+
+def test_propagation_non_queue_auto_merge_uses_the_exact_head(monkeypatch):
+    calls = _run_auto_merge(
+        monkeypatch,
+        [
+            {"mergeStateStatus": "BLOCKED"},
+            {"mergeStateStatus": "BLOCKED", "autoMergeRequest": _ours()},
+        ],
+    )
+    assert [name for name, _ in calls] == ["read", "enable", "read"]
+    command = calls[1][1]
+    assert command[:3] == ["gh", "pr", "merge"]
+    assert "--auto" in command and "--squash" in command
+    assert command[command.index("--match-head-commit") + 1] == SHA_NEW
+    assert "--admin" not in command and "--disable-auto" not in command
+
+
+def test_propagation_non_queue_can_merge_immediately(monkeypatch):
+    calls = _run_auto_merge(
+        monkeypatch,
+        [
+            {"mergeStateStatus": "CLEAN"},
+            {"state": "MERGED", "mergeStateStatus": "UNKNOWN"},
+        ],
+    )
+    assert [name for name, _ in calls] == ["read", "enable", "read"]
+
+
+def test_propagation_queue_pending_uses_an_explicit_squash_head_arm(monkeypatch):
+    calls = _run_auto_merge(
+        monkeypatch,
+        [
+            {"isMergeQueueEnabled": True, "mergeStateStatus": "BLOCKED"},
+            {
+                "isMergeQueueEnabled": True,
+                "mergeStateStatus": "BLOCKED",
+                "autoMergeRequest": _ours(),
+            },
+        ],
+    )
+    assert [name for name, _ in calls] == ["read", "enable", "read"]
+    command = calls[1][1]
+    assert command[:3] == ["gh", "api", "graphql"]
+    assert f"head={SHA_NEW}" in command and "id=PR_fanout" in command
+    query = next(arg for arg in command if arg.startswith("query="))
+    assert "mergeMethod: SQUASH" in query and "expectedHeadOid: $head" in query
+
+
+def test_propagation_queue_ready_enqueues_the_same_head(monkeypatch):
+    calls = _run_auto_merge(
+        monkeypatch,
+        [
+            {"isMergeQueueEnabled": True, "mergeStateStatus": "CLEAN"},
+            {"isMergeQueueEnabled": True, "mergeStateStatus": "CLEAN", "autoMergeRequest": _ours()},
+            {"isMergeQueueEnabled": True, "isInMergeQueue": True, "mergeStateStatus": "CLEAN"},
+        ],
+    )
+    assert [name for name, _ in calls] == ["read", "enable", "read", "enqueue", "read"]
+    command = calls[3][1]
+    assert f"head={SHA_NEW}" in command and "id=PR_fanout" in command
+    query = next(arg for arg in command if arg.startswith("query="))
+    assert "enqueuePullRequest(" in query and "expectedHeadOid: $head" in query
+
+
+def test_propagation_recovers_an_inert_app_arm_without_disabling_it(monkeypatch):
+    calls = _run_auto_merge(
+        monkeypatch,
+        [
+            {"isMergeQueueEnabled": True, "mergeStateStatus": "CLEAN", "autoMergeRequest": _ours()},
+            {"isMergeQueueEnabled": True, "isInMergeQueue": True, "mergeStateStatus": "CLEAN"},
+        ],
+    )
+    assert [name for name, _ in calls] == ["read", "enqueue", "read"]
+    assert all("--disable-auto" not in command for _, command in calls)
+
+
+def test_propagation_leaves_another_actors_arm_untouched(monkeypatch):
+    theirs = {"enabledBy": {"login": "0xamlab", "__typename": "User"}}
+    calls = _run_auto_merge(
+        monkeypatch,
+        [{"isMergeQueueEnabled": True, "mergeStateStatus": "CLEAN", "autoMergeRequest": theirs}],
+    )
+    assert [name for name, _ in calls] == ["read"]
+
+
+def test_propagation_does_not_confuse_a_human_with_the_app_slug(monkeypatch):
+    theirs = {"enabledBy": {"login": "algenta-sdk-sync", "__typename": "User"}}
+    calls = _run_auto_merge(
+        monkeypatch,
+        [{"isMergeQueueEnabled": True, "mergeStateStatus": "CLEAN", "autoMergeRequest": theirs}],
+    )
+    assert [name for name, _ in calls] == ["read"]
+
+
+def test_propagation_existing_queue_entry_is_an_idempotent_no_op(monkeypatch):
+    calls = _run_auto_merge(
+        monkeypatch,
+        [{"isMergeQueueEnabled": True, "isInMergeQueue": True, "mergeStateStatus": "CLEAN"}],
+    )
+    assert [name for name, _ in calls] == ["read"]
+
+
+def test_propagation_recovers_a_concurrent_enable_by_ownership(monkeypatch):
+    theirs = {"enabledBy": {"login": "0xamlab", "__typename": "User"}}
+    calls = _run_auto_merge(
+        monkeypatch,
+        [
+            {"isMergeQueueEnabled": True, "mergeStateStatus": "CLEAN"},
+            {"isMergeQueueEnabled": True, "mergeStateStatus": "CLEAN", "autoMergeRequest": theirs},
+        ],
+        enable_error=True,
+    )
+    assert [name for name, _ in calls] == ["read", "enable", "read"]
+
+
+def test_propagation_enable_failure_without_an_arm_is_explicit(monkeypatch):
+    with pytest.raises(SystemExit, match="could not enable auto-merge"):
+        _run_auto_merge(
+            monkeypatch,
+            [
+                {"isMergeQueueEnabled": True, "mergeStateStatus": "BLOCKED"},
+                {"isMergeQueueEnabled": True, "mergeStateStatus": "BLOCKED"},
+            ],
+            enable_error=True,
+        )
+
+
+def test_propagation_enqueue_failure_without_a_queue_entry_is_explicit(monkeypatch):
+    with pytest.raises(SystemExit, match="could not enqueue"):
+        _run_auto_merge(
+            monkeypatch,
+            [
+                {
+                    "isMergeQueueEnabled": True,
+                    "mergeStateStatus": "CLEAN",
+                    "autoMergeRequest": _ours(),
+                },
+                {
+                    "isMergeQueueEnabled": True,
+                    "mergeStateStatus": "CLEAN",
+                    "autoMergeRequest": _ours(),
+                },
+            ],
+            enqueue_error=True,
+        )
+
+
+def test_propagation_enqueue_race_succeeds_only_with_a_verified_entry(monkeypatch):
+    calls = _run_auto_merge(
+        monkeypatch,
+        [
+            {"isMergeQueueEnabled": True, "mergeStateStatus": "CLEAN", "autoMergeRequest": _ours()},
+            {"isMergeQueueEnabled": True, "isInMergeQueue": True, "mergeStateStatus": "CLEAN"},
+        ],
+        enqueue_error=True,
+    )
+    assert [name for name, _ in calls] == ["read", "enqueue", "read"]
+
+
+def test_propagation_head_change_after_verified_enable_enqueue_is_success(monkeypatch):
+    calls = _run_auto_merge(
+        monkeypatch,
+        [
+            {"isMergeQueueEnabled": True, "mergeStateStatus": "CLEAN"},
+            {
+                "headRefOid": SHA_OLD,
+                "isMergeQueueEnabled": True,
+                "isInMergeQueue": True,
+                "mergeStateStatus": "CLEAN",
+            },
+        ],
+    )
+    assert [name for name, _ in calls] == ["read", "enable", "read"]
+
+
+def test_propagation_head_change_after_successful_enqueue_is_success(monkeypatch):
+    calls = _run_auto_merge(
+        monkeypatch,
+        [
+            {"isMergeQueueEnabled": True, "mergeStateStatus": "CLEAN", "autoMergeRequest": _ours()},
+            {
+                "headRefOid": SHA_OLD,
+                "isMergeQueueEnabled": True,
+                "isInMergeQueue": True,
+                "mergeStateStatus": "CLEAN",
+            },
+        ],
+    )
+    assert [name for name, _ in calls] == ["read", "enqueue", "read"]
+
+
+def test_propagation_head_change_after_concurrent_enqueue_is_verified(monkeypatch):
+    calls = _run_auto_merge(
+        monkeypatch,
+        [
+            {"isMergeQueueEnabled": True, "mergeStateStatus": "CLEAN", "autoMergeRequest": _ours()},
+            {
+                "headRefOid": SHA_OLD,
+                "isMergeQueueEnabled": True,
+                "isInMergeQueue": True,
+                "mergeStateStatus": "CLEAN",
+            },
+        ],
+        enqueue_error=True,
+    )
+    assert [name for name, _ in calls] == ["read", "enqueue", "read"]
+
+
+def test_propagation_head_change_refuses_the_enqueue(monkeypatch):
+    with pytest.raises(SystemExit, match="head changed"):
+        _run_auto_merge(
+            monkeypatch,
+            [
+                {"isMergeQueueEnabled": True, "mergeStateStatus": "CLEAN"},
+                {
+                    "headRefOid": SHA_OLD,
+                    "isMergeQueueEnabled": True,
+                    "mergeStateStatus": "CLEAN",
+                    "autoMergeRequest": _ours(),
+                },
+            ],
+        )
+
+
+def test_fanout_calls_the_exact_head_merge_queue_helper():
+    script = (REPO / "scripts" / "propagate.py").read_text(encoding="utf-8")
+    assert "enable_auto_merge(url, actor=args.git_user, cwd=repo_dir)" in script
+    assert 'sh(["gh", "pr", "merge", "--auto", "--squash", url]' not in script
+    assert '"-F"' not in script, "node ids and SHAs are raw GraphQL strings, not typed values"
+
+
 def _fleet() -> dict:
     return json.loads((REPO / "fleet.json").read_text(encoding="utf-8"))
 
