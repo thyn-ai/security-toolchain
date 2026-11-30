@@ -443,6 +443,55 @@ def test_propagation_enqueue_race_succeeds_only_with_a_verified_entry(monkeypatc
     assert [name for name, _ in calls] == ["read", "enqueue", "read"]
 
 
+def test_propagation_head_change_after_verified_enable_enqueue_is_success(monkeypatch):
+    calls = _run_auto_merge(
+        monkeypatch,
+        [
+            {"isMergeQueueEnabled": True, "mergeStateStatus": "CLEAN"},
+            {
+                "headRefOid": SHA_OLD,
+                "isMergeQueueEnabled": True,
+                "isInMergeQueue": True,
+                "mergeStateStatus": "CLEAN",
+            },
+        ],
+    )
+    assert [name for name, _ in calls] == ["read", "enable", "read"]
+
+
+def test_propagation_head_change_after_successful_enqueue_is_success(monkeypatch):
+    calls = _run_auto_merge(
+        monkeypatch,
+        [
+            {"isMergeQueueEnabled": True, "mergeStateStatus": "CLEAN", "autoMergeRequest": _ours()},
+            {
+                "headRefOid": SHA_OLD,
+                "isMergeQueueEnabled": True,
+                "isInMergeQueue": True,
+                "mergeStateStatus": "CLEAN",
+            },
+        ],
+    )
+    assert [name for name, _ in calls] == ["read", "enqueue", "read"]
+
+
+def test_propagation_head_change_after_concurrent_enqueue_is_verified(monkeypatch):
+    calls = _run_auto_merge(
+        monkeypatch,
+        [
+            {"isMergeQueueEnabled": True, "mergeStateStatus": "CLEAN", "autoMergeRequest": _ours()},
+            {
+                "headRefOid": SHA_OLD,
+                "isMergeQueueEnabled": True,
+                "isInMergeQueue": True,
+                "mergeStateStatus": "CLEAN",
+            },
+        ],
+        enqueue_error=True,
+    )
+    assert [name for name, _ in calls] == ["read", "enqueue", "read"]
+
+
 def test_propagation_head_change_refuses_the_enqueue(monkeypatch):
     with pytest.raises(SystemExit, match="head changed"):
         _run_auto_merge(
@@ -463,6 +512,7 @@ def test_fanout_calls_the_exact_head_merge_queue_helper():
     script = (REPO / "scripts" / "propagate.py").read_text(encoding="utf-8")
     assert "enable_auto_merge(url, actor=args.git_user, cwd=repo_dir)" in script
     assert 'sh(["gh", "pr", "merge", "--auto", "--squash", url]' not in script
+    assert '"-F"' not in script, "node ids and SHAs are raw GraphQL strings, not typed values"
 
 
 def _fleet() -> dict:

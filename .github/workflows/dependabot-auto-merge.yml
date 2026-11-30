@@ -638,7 +638,7 @@ jobs:
             enable_failed=false
             if [ "$(field '.isMergeQueueEnabled')" = "true" ]; then
               # Do not let gh choose the queue arm's method: name both the method and the head.
-              if ! gh api graphql -F id="$pr_id" -F head="$HEAD_SHA" -F method="$merge_method_enum" -f query="$enable_query" >/dev/null; then
+              if ! gh api graphql -f id="$pr_id" -f head="$HEAD_SHA" -f method="$merge_method_enum" -f query="$enable_query" >/dev/null; then
                 enable_failed=true
               fi
             else
@@ -649,9 +649,9 @@ jobs:
             # A concurrent actor may have enabled auto-merge first. Re-read before deciding: its
             # ownership, not an "already enabled" mutation error, determines the safe outcome.
             current="$(read_pr)"
-            require_current_head
             [ "$(field '.state')" != "MERGED" ] || finish "merged after its requirements were already met"
             [ "$(field '.isInMergeQueue')" != "true" ] || finish "added to the merge queue"
+            require_current_head
             if [ "$(field '.autoMergeRequest != null')" = "true" ] && ! this_apps_arm; then
               finish "left auto-merge enabled by $(field '.autoMergeRequest.enabledBy.login // "another actor"') untouched"
             fi
@@ -667,20 +667,20 @@ jobs:
             *) finish "auto-merge (${MERGE_METHOD}) enabled with the exact head guard; waiting for required checks before the merge queue" ;;
           esac
 
-          if ! gh api graphql -F id="$pr_id" -F head="$HEAD_SHA" -f query="$enqueue_query" \
+          if ! gh api graphql -f id="$pr_id" -f head="$HEAD_SHA" -f query="$enqueue_query" \
             | jq -e '.data.enqueuePullRequest.mergeQueueEntry // error("enqueuePullRequest returned no merge queue entry")' >/dev/null; then
             # A concurrent request may have won the enqueue race. Only that verified outcome is an
             # idempotent success; every other mutation failure remains an explicit job failure.
             current="$(read_pr)"
-            require_current_head
             [ "$(field '.isInMergeQueue')" = "true" ] && finish "added to the merge queue by a concurrent request"
             [ "$(field '.state')" = "MERGED" ] && finish "merged by a concurrent request"
+            require_current_head
             fail "enqueuePullRequest failed and the pull request is not in the merge queue"
           fi
           current="$(read_pr)"
-          if [ "$(field '.state')" != "MERGED" ]; then
+          if [ "$(field '.state')" != "MERGED" ] && [ "$(field '.isInMergeQueue')" != "true" ]; then
             require_current_head
-            [ "$(field '.isInMergeQueue')" = "true" ] || fail "enqueuePullRequest returned but the pull request is not in the merge queue"
+            fail "enqueuePullRequest returned but the pull request is not in the merge queue"
           fi
           finish "added to the merge queue with the exact head guard"
 

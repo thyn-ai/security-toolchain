@@ -308,7 +308,7 @@ def _read_auto_merge_pr(url: str, cwd: Path | None) -> dict:
         raise SystemExit(f"{url} has no GraphQL pull request id")
     response = json.loads(
         sh(
-            ["gh", "api", "graphql", "-F", f"id={pr_id}", "-f", f"query={_READ_AUTO_MERGE_QUERY}"],
+            ["gh", "api", "graphql", "-f", f"id={pr_id}", "-f", f"query={_READ_AUTO_MERGE_QUERY}"],
             cwd=cwd,
         )
     )
@@ -340,7 +340,10 @@ def _owns_auto_merge(pr: dict, actor: str) -> bool:
 def _check_auto_merge_head(pr: dict, expected: str) -> None:
     actual = pr.get("headRefOid")
     if actual != expected:
-        raise SystemExit(f"pull request head changed from {expected} to {actual}; nothing enqueued")
+        raise SystemExit(
+            f"pull request head changed from {expected} to {actual}; "
+            "refusing to enable or enqueue a different head"
+        )
 
 
 def enable_auto_merge(url: str, actor: str, cwd: Path | None = None) -> None:
@@ -360,9 +363,9 @@ def enable_auto_merge(url: str, actor: str, cwd: Path | None = None) -> None:
                 "gh",
                 "api",
                 "graphql",
-                "-F",
+                "-f",
                 f"id={pr['id']}",
-                "-F",
+                "-f",
                 f"head={head}",
                 "-f",
                 f"query={_ENABLE_AUTO_MERGE_QUERY}",
@@ -371,9 +374,9 @@ def enable_auto_merge(url: str, actor: str, cwd: Path | None = None) -> None:
             command = ["gh", "pr", "merge", "--auto", "--squash", "--match-head-commit", head, url]
         error = _attempt(command, cwd)
         pr = _read_auto_merge_pr(url, cwd)
-        _check_auto_merge_head(pr, head)
         if pr["state"] == "MERGED" or pr["isInMergeQueue"]:
             return
+        _check_auto_merge_head(pr, head)
         if not pr.get("autoMergeRequest"):
             raise SystemExit(f"could not enable auto-merge for {url}: {error or 'no arm recorded'}")
         if not _owns_auto_merge(pr, actor):
@@ -386,9 +389,9 @@ def enable_auto_merge(url: str, actor: str, cwd: Path | None = None) -> None:
             "gh",
             "api",
             "graphql",
-            "-F",
+            "-f",
             f"id={pr['id']}",
-            "-F",
+            "-f",
             f"head={head}",
             "-f",
             f"query={_ENQUEUE_QUERY}",
@@ -396,9 +399,10 @@ def enable_auto_merge(url: str, actor: str, cwd: Path | None = None) -> None:
         cwd,
     )
     pr = _read_auto_merge_pr(url, cwd)
+    if pr["state"] == "MERGED" or pr["isInMergeQueue"]:
+        return
     _check_auto_merge_head(pr, head)
-    if pr["state"] != "MERGED" and not pr["isInMergeQueue"]:
-        raise SystemExit(f"could not enqueue {url}: {error or 'no queue entry recorded'}")
+    raise SystemExit(f"could not enqueue {url}: {error or 'no queue entry recorded'}")
 
 
 def propagate(
