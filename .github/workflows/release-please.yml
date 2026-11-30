@@ -1,0 +1,100 @@
+# Automatic releases in manifest mode (release-please-config.json +
+# .release-please-manifest.json), one root component and vX.Y.Z tags.
+#
+# On a push to main, release-please opens or updates ONE release pull request from the
+# Conventional Commits since the previous tag. That PR goes through codna and every required
+# check like any other. Merging it is the release decision: the next run creates the tag and
+# GitHub Release, and propagate.yml's release:published trigger fans that exact commit out.
+# Nobody pushes a tag or publishes a Release by hand.
+#
+# The enterprise blocks GITHUB_TOKEN from creating pull requests, and a GITHUB_TOKEN PR would
+# not start required pull_request checks. Use the org's established algenta-sdk-sync App instead:
+# its token is minted per run and scoped to this repository, and its identity is different from
+# codna, so codna can approve the release PR and satisfy last-push approval.
+#
+# Missing credentials are an explicit green configuration skip, not a swallowed release error.
+# Once credentials exist, token, label, release-please, tag and Release failures fail the run.
+# Every action is SHA-pinned. No checkout is needed: release-please works through the API.
+name: release-please
+
+on:
+  push:
+    branches: [main]
+  # Owner-only reconciliation after fixing credentials or a transient failure.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-please
+  cancel-in-progress: false
+
+jobs:
+  release-please:
+    name: open the release PR; tag and publish on merge
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check whether the release App credentials are configured
+        id: creds
+        env:
+          APP_ID_SET: ${{ secrets.ALGENTA_SDK_SYNC_APP_ID != '' }}
+          APP_PRIVATE_KEY_SET: ${{ secrets.ALGENTA_SDK_SYNC_APP_PRIVATE_KEY != '' }}
+        run: |
+          set -euo pipefail
+          if [ "$APP_ID_SET" = "true" ] && [ "$APP_PRIVATE_KEY_SET" = "true" ]; then
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Explain the skip (App credentials not configured)
+        if: steps.creds.outputs.configured != 'true'
+        run: |
+          {
+            echo "### release-please skipped: App credentials not configured"
+            echo
+            echo "No release pull request was opened and nothing was tagged. The owner must grant"
+            echo "the \`algenta-sdk-sync\` App access to \`thyn-ai/security-toolchain\` and configure"
+            echo "\`ALGENTA_SDK_SYNC_APP_ID\` and \`ALGENTA_SDK_SYNC_APP_PRIVATE_KEY\` on this"
+            echo "repository. Re-run this workflow after that one-time setup."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Mint a scoped App installation token
+        id: app-token
+        if: steps.creds.outputs.configured == 'true'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.ALGENTA_SDK_SYNC_APP_ID }}
+          private-key: ${{ secrets.ALGENTA_SDK_SYNC_APP_PRIVATE_KEY }}
+          owner: thyn-ai
+          repositories: security-toolchain
+          permission-contents: write
+          permission-pull-requests: write
+          permission-issues: write
+          permission-metadata: read
+
+      - name: Ensure the release lifecycle labels exist
+        if: steps.creds.outputs.configured == 'true'
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+        run: |
+          set -euo pipefail
+          ensure_label() {
+            local encoded="$1" name="$2" color="$3"
+            if ! gh api "repos/${GITHUB_REPOSITORY}/labels/${encoded}" --silent; then
+              gh api "repos/${GITHUB_REPOSITORY}/labels" -X POST -f name="$name" -f color="$color" --silent
+            fi
+          }
+          ensure_label 'autorelease%3A%20pending' 'autorelease: pending' 'd4c5f9'
+          ensure_label 'autorelease%3A%20tagged' 'autorelease: tagged' '0e8a16'
+
+      - name: Open or update the release PR; on a merged one, tag and publish
+        id: release
+        if: steps.creds.outputs.configured == 'true'
+        uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
+        with:
+          token: ${{ steps.app-token.outputs.token }}
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
