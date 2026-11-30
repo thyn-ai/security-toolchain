@@ -1,0 +1,140 @@
+{
+  "_comment": [
+    "Command fixtures for the Enable auto-merge step. Each read is an override of the base PR in",
+    "tests/test_dependabot_auto_merge.py. The fake gh returns reads in order and records every",
+    "operation; expected calls therefore prove both the writes made and the writes not made.",
+    "The expected head is aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa and the PR id is PR_fixture."
+  ],
+  "cases": [
+    {
+      "name": "non-queue pending keeps normal exact-head auto-merge",
+      "reads": [
+        {"isMergeQueueEnabled": false, "mergeStateStatus": "BLOCKED"},
+        {"isMergeQueueEnabled": false, "mergeStateStatus": "BLOCKED", "autoMergeRequest": {"enabledBy": {"login": "algenta-sdk-sync", "__typename": "Bot"}}}
+      ],
+      "expect": {"calls": ["read", "enable", "read"], "outcome": "auto-merge (squash) enabled with the exact head guard"}
+    },
+    {
+      "name": "non-queue clean can merge immediately through gh",
+      "reads": [
+        {"isMergeQueueEnabled": false, "mergeStateStatus": "CLEAN"},
+        {"state": "MERGED", "isMergeQueueEnabled": false, "mergeStateStatus": "UNKNOWN"}
+      ],
+      "expect": {"calls": ["read", "enable", "read"], "outcome": "merged after its requirements were already met"}
+    },
+    {
+      "name": "queue pending arms exact-head auto-merge without enqueueing",
+      "reads": [
+        {"isMergeQueueEnabled": true, "mergeStateStatus": "BLOCKED"},
+        {"isMergeQueueEnabled": true, "mergeStateStatus": "BLOCKED", "autoMergeRequest": {"enabledBy": {"login": "algenta-sdk-sync", "__typename": "Bot"}}}
+      ],
+      "expect": {"calls": ["read", "enable", "read"], "outcome": "waiting for required checks before the merge queue"}
+    },
+    {
+      "name": "queue ready arms then explicitly enqueues the same head",
+      "reads": [
+        {"isMergeQueueEnabled": true, "mergeStateStatus": "CLEAN"},
+        {"isMergeQueueEnabled": true, "mergeStateStatus": "CLEAN", "autoMergeRequest": {"enabledBy": {"login": "algenta-sdk-sync", "__typename": "Bot"}}},
+        {"isMergeQueueEnabled": true, "isInMergeQueue": true, "mergeStateStatus": "CLEAN", "mergeQueueEntry": {"id": "MQE_fixture", "state": "QUEUED", "position": 1}}
+      ],
+      "expect": {"calls": ["read", "enable", "read", "enqueue", "read"], "outcome": "added to the merge queue with the exact head guard"}
+    },
+    {
+      "name": "this App's inert arm is enqueued without another enable or a disable",
+      "reads": [
+        {"isMergeQueueEnabled": true, "mergeStateStatus": "CLEAN", "autoMergeRequest": {"enabledBy": {"login": "algenta-sdk-sync", "__typename": "Bot"}}},
+        {"isMergeQueueEnabled": true, "isInMergeQueue": true, "mergeStateStatus": "CLEAN", "mergeQueueEntry": {"id": "MQE_fixture", "state": "QUEUED", "position": 1}}
+      ],
+      "expect": {"calls": ["read", "enqueue", "read"], "outcome": "added to the merge queue with the exact head guard"}
+    },
+    {
+      "name": "this App's inert arm waits intact while checks are pending",
+      "reads": [
+        {"isMergeQueueEnabled": true, "mergeStateStatus": "BLOCKED", "autoMergeRequest": {"enabledBy": {"login": "algenta-sdk-sync[bot]", "__typename": "Bot"}}}
+      ],
+      "expect": {"calls": ["read"], "outcome": "waiting for required checks before the merge queue"}
+    },
+    {
+      "name": "a human's arm is never replaced or disabled for queue recovery",
+      "reads": [
+        {"isMergeQueueEnabled": true, "mergeStateStatus": "CLEAN", "autoMergeRequest": {"enabledBy": {"login": "0xamlab", "__typename": "User"}}}
+      ],
+      "expect": {"calls": ["read"], "outcome": "left auto-merge enabled by 0xamlab untouched"}
+    },
+    {
+      "name": "another App's arm is never replaced or disabled for queue recovery",
+      "reads": [
+        {"isMergeQueueEnabled": true, "mergeStateStatus": "CLEAN", "autoMergeRequest": {"enabledBy": {"login": "renovate", "__typename": "Bot"}}}
+      ],
+      "expect": {"calls": ["read"], "outcome": "left auto-merge enabled by renovate untouched"}
+    },
+    {
+      "name": "an existing queue entry is an idempotent no-op",
+      "reads": [
+        {"isMergeQueueEnabled": true, "isInMergeQueue": true, "mergeStateStatus": "CLEAN", "mergeQueueEntry": {"id": "MQE_fixture", "state": "QUEUED", "position": 1}}
+      ],
+      "expect": {"calls": ["read"], "outcome": "already in the merge queue"}
+    },
+    {
+      "name": "a concurrent human enable error is recovered by re-reading ownership",
+      "enable_error": true,
+      "reads": [
+        {"isMergeQueueEnabled": true, "mergeStateStatus": "CLEAN"},
+        {"isMergeQueueEnabled": true, "mergeStateStatus": "CLEAN", "autoMergeRequest": {"enabledBy": {"login": "0xamlab", "__typename": "User"}}}
+      ],
+      "expect": {"calls": ["read", "enable", "read"], "outcome": "left auto-merge enabled by 0xamlab untouched"}
+    },
+    {
+      "name": "a concurrent enable by this App is an idempotent success",
+      "enable_error": true,
+      "reads": [
+        {"isMergeQueueEnabled": false, "mergeStateStatus": "BLOCKED"},
+        {"isMergeQueueEnabled": false, "mergeStateStatus": "BLOCKED", "autoMergeRequest": {"enabledBy": {"login": "algenta-sdk-sync", "__typename": "Bot"}}}
+      ],
+      "expect": {"calls": ["read", "enable", "read"], "outcome": "auto-merge (squash) enabled with the exact head guard"}
+    },
+    {
+      "name": "a concurrent queue enable by this App is an idempotent success",
+      "enable_error": true,
+      "reads": [
+        {"isMergeQueueEnabled": true, "mergeStateStatus": "BLOCKED"},
+        {"isMergeQueueEnabled": true, "mergeStateStatus": "BLOCKED", "autoMergeRequest": {"enabledBy": {"login": "algenta-sdk-sync", "__typename": "Bot"}}}
+      ],
+      "expect": {"calls": ["read", "enable", "read"], "outcome": "waiting for required checks before the merge queue"}
+    },
+    {
+      "name": "an enable failure without an auto-merge is explicit",
+      "enable_error": true,
+      "reads": [
+        {"isMergeQueueEnabled": true, "mergeStateStatus": "BLOCKED"},
+        {"isMergeQueueEnabled": true, "mergeStateStatus": "BLOCKED"}
+      ],
+      "expect": {"calls": ["read", "enable", "read"], "exit_code": 1, "outcome": "the enable operation failed and no auto-merge was recorded"}
+    },
+    {
+      "name": "a stale head refuses every write",
+      "reads": [
+        {"headRefOid": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "isMergeQueueEnabled": true, "mergeStateStatus": "CLEAN"}
+      ],
+      "expect": {"calls": ["read"], "exit_code": 1, "outcome": "refusing to enable or enqueue a different head"}
+    },
+    {
+      "name": "an enqueue failure without a queue entry is explicit",
+      "enqueue_error": true,
+      "reads": [
+        {"isMergeQueueEnabled": true, "mergeStateStatus": "CLEAN", "autoMergeRequest": {"enabledBy": {"login": "algenta-sdk-sync", "__typename": "Bot"}}},
+        {"isMergeQueueEnabled": true, "mergeStateStatus": "CLEAN", "autoMergeRequest": {"enabledBy": {"login": "algenta-sdk-sync", "__typename": "Bot"}}}
+      ],
+      "expect": {"calls": ["read", "enqueue", "read"], "exit_code": 1, "outcome": "enqueuePullRequest failed and the pull request is not in the merge queue"}
+    },
+    {
+      "name": "an enqueue race succeeds only when the queue entry is verified",
+      "enqueue_error": true,
+      "reads": [
+        {"isMergeQueueEnabled": true, "mergeStateStatus": "CLEAN", "autoMergeRequest": {"enabledBy": {"login": "algenta-sdk-sync", "__typename": "Bot"}}},
+        {"isMergeQueueEnabled": true, "isInMergeQueue": true, "mergeStateStatus": "CLEAN", "mergeQueueEntry": {"id": "MQE_fixture", "state": "QUEUED", "position": 1}}
+      ],
+      "expect": {"calls": ["read", "enqueue", "read"], "outcome": "added to the merge queue by a concurrent request"}
+    }
+  ]
+}

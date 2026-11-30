@@ -20,6 +20,10 @@ request that is or stays armed gets its branch update; a miscalled workflow is a
 `skip "..."`, `disarm "..."` and `refuse "..."` in the script must be reached by at least one case
 -- the lists of reasons are read from the script, not counted.
 
+The Enable step also runs under bash with a deterministic fake gh. Its fixtures prove normal
+non-queue auto-merge, exact-head queue arming and enqueueing, idempotent recovery of this App's
+inert arm, and strict non-interference with another actor's arm.
+
 The sweep job's selection of pull requests is a jq filter; it is run here against fixture nodes.
 
 The caller template is rendered the way propagate.py renders it and checked against the
@@ -32,6 +36,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -43,6 +48,9 @@ REPO = Path(__file__).resolve().parents[1]
 WORKFLOW = REPO / ".github" / "workflows" / "dependabot-auto-merge.yml"
 TEMPLATE = REPO / "templates" / "dependabot-auto-merge.yml"
 CASES = json.loads((REPO / "tests" / "data" / "dependabot_auto_merge_cases.json").read_text())
+ENABLE_CASES = json.loads(
+    (REPO / "tests" / "data" / "dependabot_auto_merge_enable_cases.json").read_text()
+)
 TEXT = WORKFLOW.read_text(encoding="utf-8")
 DOC = yaml.safe_load(TEXT)
 JOBS = DOC["jobs"]
@@ -220,7 +228,7 @@ def test_facts_step_reads_reviews_and_threads_with_the_read_only_default_token()
     assert "autoMergeAllowed" in run and ".data.repository.autoMergeAllowed" in run
     assert ".allow_auto_merge" not in run and 'gh api "repos/${GITHUB_REPOSITORY}"' not in run
     # a base branch with a merge queue is the queue's to update
-    assert "pullRequest(number: $number) { isMergeQueueEnabled }" in run
+    assert "pullRequest(number: $number) { isMergeQueueEnabled isInMergeQueue }" in run
     assert "autoMergeRequest.enabledBy.login" in run
     assert "reviewDecision" in run and "isCrossRepository" in run and "headRefOid" in run
     # the reviewer's LATEST review, matched with or without the [bot] suffix, and the commit it
@@ -283,15 +291,25 @@ def test_mint_is_gated_on_acting_and_scoped_to_this_repository():
         assert '[ "$MINTED_SLUG" != "$APP_SLUG" ]' in check["run"] and "exit 1" in check["run"]
 
 
-def test_enable_uses_the_app_token_and_gh_pr_merge_auto():
+def test_enable_uses_the_app_token_exact_head_and_the_queue_mutation():
     enable = _step(name="Enable auto-merge")
     assert enable["if"] == "steps.decide.outputs.decision == 'enable'"
     assert enable["env"]["GH_TOKEN"] == MINTED_EXPR
+    assert enable["env"]["APP_SLUG"] == "${{ inputs.app_slug }}"
     run = enable["run"]
     assert re.search(
-        r'gh pr merge "\$PR_NUMBER" -R "\$GITHUB_REPOSITORY" --auto "--\$\{MERGE_METHOD\}"', run
+        r'gh pr merge "\$PR_NUMBER" -R "\$GITHUB_REPOSITORY" --auto "--\$\{MERGE_METHOD\}" '
+        r'--match-head-commit "\$HEAD_SHA"',
+        run,
     )
+    assert "enablePullRequestAutoMerge(" in run
+    assert "input: {pullRequestId: $id, mergeMethod: $method, expectedHeadOid: $head}" in run
+    assert "enqueuePullRequest(input: {pullRequestId: $id, expectedHeadOid: $head})" in run
+    assert '-F id="$pr_id" -F head="$HEAD_SHA" -F method="$merge_method_enum"' in run
+    assert '-F id="$pr_id" -F head="$HEAD_SHA" -f query="$enqueue_query"' in run
+    assert "isInMergeQueue" in run and "this_apps_arm" in run
     assert "--admin" not in run and "--delete-branch" not in run
+    assert "--disable-auto" not in run, "queue recovery must not disable an actor's auto-merge"
     assert "resolveReviewThread" not in TEXT, "findings are never resolved by this workflow"
     assert "GITHUB_STEP_SUMMARY" in run and "::notice title=dependabot-auto-merge::" in run
     # the notice and the summary carry the effective type and how it was classified
@@ -329,11 +347,13 @@ def test_update_branch_merges_the_base_in_and_never_rebases():
         body = step.get("run") or ""
         assert "@dependabot rebase" not in body, _label(step)
         assert "--rebase" not in body, _label(step)
-        assert "updateMethod" not in body and "REBASE" not in body, _label(step)
+        assert "updateMethod" not in body, _label(step)
+    assert "REBASE" not in run
     sweep_update = _sweep_step(name="Bring them up to date")
     assert sweep_update["if"] == "steps.behind.outputs.count != '0'"
     assert sweep_update["env"]["GH_TOKEN"] == MINTED_EXPR
     assert 'gh pr update-branch "$n" -R "$GITHUB_REPOSITORY"' in sweep_update["run"]
+    assert "REBASE" not in sweep_update["run"]
     # a failed update is reported and fails the job; the others are still attempted
     assert 'failed="${failed} #${n}"' in sweep_update["run"] and "exit 1" in sweep_update["run"]
 
@@ -390,6 +410,8 @@ def test_header_states_the_design_and_cites_the_docs():
     assert "dependabot/dependabot-core#9147" in header
     assert "only users with\n# push access can use that command" in header
     assert "updatePullRequestBranch" in header and "merge queue" in header
+    assert "enqueuePullRequest" in header and "expectedHeadOid" in header
+    assert "--match-head-commit" in header and "another actor's autoMergeRequest" in header
     assert "does not sign" in header, "why the update merges rather than rebases"
 
 
@@ -533,6 +555,7 @@ def test_baseline_case_is_the_eligible_approved_dependabot_minor_update():
     assert base["REVIEWER_REVIEW"] == "APPROVED" and base["UNRESOLVED_THREADS"] == "0"
     assert base["REVIEWER_REVIEW_COMMIT"] == base["HEAD_SHA"], "codna approved the current head"
     assert base["MERGE_STATE"] == "CLEAN" and base["MERGE_QUEUE"] == "false"
+    assert base["IN_MERGE_QUEUE"] == "false"
     # every variable the script reads is set by the baseline, so no case depends on the host env
     read = set(re.findall(r"\$\{?([A-Z_]+)\b", _decide_script())) - {
         "GITHUB_OUTPUT",
@@ -683,6 +706,151 @@ def test_the_title_is_matched_never_executed_and_echoed_only_as_range_tokens(tmp
     assert "<2 -> (unprintable)" in outputs["reason"], outputs
 
 
+# --- the Enable step's gh/GraphQL sequence, run for real ---------------------------------------
+
+
+_FAKE_GH = r"""import json
+import os
+import sys
+
+args = sys.argv[1:]
+case = json.loads(os.environ["FAKE_CASE"])
+log_path = os.environ["FAKE_GH_LOG"]
+entries = []
+if os.path.exists(log_path):
+    with open(log_path, encoding="utf-8") as stream:
+        entries = json.load(stream)
+
+if args[:2] == ["pr", "merge"]:
+    operation = "disable" if "--disable-auto" in args else "enable"
+elif args[:2] == ["api", "graphql"]:
+    query = next(
+        args[i + 1]
+        for i, arg in enumerate(args[:-1])
+        if arg == "-f" and args[i + 1].startswith("query=")
+    )
+    if "enqueuePullRequest(input:" in query:
+        operation = "enqueue"
+    elif "enablePullRequestAutoMerge(" in query:
+        operation = "enable"
+    else:
+        operation = "read"
+else:
+    operation = "unexpected"
+
+read_index = sum(entry["operation"] == "read" for entry in entries)
+entries.append({"operation": operation, "args": args})
+with open(log_path, "w", encoding="utf-8") as stream:
+    json.dump(entries, stream)
+
+if operation == "read":
+    reads = case["reads"]
+    override = reads[min(read_index, len(reads) - 1)]
+    pr = json.loads(os.environ["FAKE_BASE_PR"])
+    pr.update(override)
+    print(json.dumps({"data": {"repository": {"pullRequest": pr}}}))
+elif operation == "enqueue":
+    if case.get("enqueue_error"):
+        print("GraphQL: fixture enqueue failure", file=sys.stderr)
+        raise SystemExit(1)
+    print(json.dumps({"data": {"enqueuePullRequest": {"mergeQueueEntry": {
+        "id": "MQE_fixture", "state": "QUEUED", "position": 1
+    }}}}))
+elif operation == "enable" and case.get("enable_error"):
+    print("GraphQL: fixture enable failure", file=sys.stderr)
+    raise SystemExit(1)
+elif operation == "unexpected":
+    print("unexpected gh arguments: " + repr(args), file=sys.stderr)
+    raise SystemExit(2)
+"""
+
+
+def _run_enable(case: dict, tmp_path: Path) -> tuple[int, str, list[dict], str]:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    fake_gh = bin_dir / "gh"
+    fake_gh.write_text(f"#!{sys.executable}\n{_FAKE_GH}", encoding="utf-8")
+    fake_gh.chmod(0o755)
+    log = tmp_path / "gh-calls.json"
+    summary = tmp_path / "summary.md"
+    summary.write_text("")
+    head = "a" * 40
+    base_pr = {
+        "id": "PR_fixture",
+        "state": "OPEN",
+        "headRefOid": head,
+        "isMergeQueueEnabled": False,
+        "isInMergeQueue": False,
+        "mergeStateStatus": "BLOCKED",
+        "autoMergeRequest": None,
+        "mergeQueueEntry": None,
+    }
+    env = {
+        "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+        "GH_TOKEN": "fixture-token",
+        "GITHUB_REPOSITORY": "thyn-ai/fixture",
+        "GITHUB_STEP_SUMMARY": str(summary),
+        "PR_NUMBER": "39",
+        "MERGE_METHOD": "squash",
+        "UPDATE_TYPE": "version-update:semver-minor",
+        "BASIS": "reported by dependabot/fetch-metadata",
+        "MERGE_STATE": case["reads"][0].get("mergeStateStatus", "BLOCKED"),
+        "HEAD_SHA": head,
+        "APP_SLUG": "algenta-sdk-sync",
+        "FAKE_CASE": json.dumps(case),
+        "FAKE_BASE_PR": json.dumps(base_pr),
+        "FAKE_GH_LOG": str(log),
+    }
+    proc = subprocess.run(
+        ["bash", "-c", _step(name="Enable auto-merge")["run"]],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    calls = json.loads(log.read_text()) if log.exists() else []
+    return proc.returncode, proc.stdout + proc.stderr, calls, summary.read_text()
+
+
+@pytest.mark.parametrize(
+    "case", ENABLE_CASES["cases"], ids=[c["name"] for c in ENABLE_CASES["cases"]]
+)
+def test_enable_command_sequence(case: dict, tmp_path: Path):
+    rc, combined, calls, summary = _run_enable(case, tmp_path)
+    expect = case["expect"]
+    assert rc == expect.get("exit_code", 0), combined
+    assert [c["operation"] for c in calls] == expect["calls"], (calls, combined)
+    assert expect["outcome"] in combined, combined
+    assert all(c["operation"] != "unexpected" for c in calls), calls
+    assert all("--admin" not in c["args"] and "--delete-branch" not in c["args"] for c in calls)
+    assert all(c["operation"] != "disable" for c in calls), calls
+    queue = case["reads"][0].get("isMergeQueueEnabled", False)
+    for call in (c for c in calls if c["operation"] == "enable"):
+        args = call["args"]
+        if queue:
+            assert args[:2] == ["api", "graphql"]
+            variables = [args[i + 1] for i, arg in enumerate(args[:-1]) if arg == "-F"]
+            assert "id=PR_fixture" in variables
+            assert f"head={'a' * 40}" in variables
+            assert "method=SQUASH" in variables
+            query = next(args[i + 1] for i, arg in enumerate(args[:-1]) if arg == "-f")
+            assert "mergeMethod: $method" in query and "expectedHeadOid: $head" in query
+        else:
+            assert args[:2] == ["pr", "merge"]
+            assert "--auto" in args and "--squash" in args
+            assert args[args.index("--match-head-commit") + 1] == "a" * 40
+    for call in (c for c in calls if c["operation"] == "enqueue"):
+        args = call["args"]
+        variables = [args[i + 1] for i, arg in enumerate(args[:-1]) if arg == "-F"]
+        assert "id=PR_fixture" in variables
+        assert f"head={'a' * 40}" in variables
+        query = next(args[i + 1] for i, arg in enumerate(args[:-1]) if arg == "-f")
+        assert "expectedHeadOid: $head" in query
+    if rc == 0:
+        assert f"head | `{'a' * 40}`" in summary
+        assert expect["outcome"] in summary
+
+
 # --- the sweep job's selection, run for real ---------------------------------------------------
 
 
@@ -804,6 +972,8 @@ def test_template_documents_the_codna_review_precondition_and_the_app_attributio
     assert "an arm is good for one\n# head" in header
     assert "never touched" in header, "a human's auto-merge"
     assert "push to `main`" in header and "BEHIND" in header
+    assert "enqueuePullRequest" in header and "exact-head" in header
+    assert "without disabling another actor's auto-merge" in header
 
 
 def test_a_review_event_reaches_the_job_only_from_the_reviewer(tmp_path: Path):

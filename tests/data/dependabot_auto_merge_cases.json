@@ -27,6 +27,7 @@
     "AUTO_MERGE_ENABLED_BY": "",
     "MERGE_STATE": "CLEAN",
     "MERGE_QUEUE": "false",
+    "IN_MERGE_QUEUE": "false",
     "HEAD_SHA": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
     "UPDATE_TYPE": "version-update:semver-minor",
     "AUTO_MERGE_MAJORS": "false",
@@ -113,7 +114,9 @@
     {"name": "BEHIND behind a merge queue: the queue updates for it", "env": {"MERGE_STATE": "BEHIND", "MERGE_QUEUE": "true"}, "expect": {"decision": "enable", "update_branch": "false"}},
     {"name": "BEHIND but skipped (a major): a pull request the job did not arm is never updated", "env": {"MERGE_STATE": "BEHIND", "UPDATE_TYPE": "version-update:semver-major"}, "expect": {"decision": "skip", "reason_contains": "semver-major", "update_branch": "false"}},
     {"name": "BEHIND, armed earlier by this App with its conditions holding: brought up to date", "env": {"MERGE_STATE": "BEHIND", "AUTO_MERGE_ENABLED_BY": "app/algenta-sdk-sync"}, "expect": {"decision": "skip", "reason_contains": "already enabled, by app/algenta-sdk-sync (this App)", "update_branch": "true"}},
-    {"name": "BEHIND, armed earlier by this App, behind a merge queue: left to the queue", "env": {"MERGE_STATE": "BEHIND", "MERGE_QUEUE": "true", "AUTO_MERGE_ENABLED_BY": "app/algenta-sdk-sync"}, "expect": {"decision": "skip", "reason_contains": "already enabled", "update_branch": "false"}},
+    {"name": "BEHIND, armed earlier by this App, behind a merge queue: re-enter enable without a branch update", "env": {"MERGE_STATE": "BEHIND", "MERGE_QUEUE": "true", "AUTO_MERGE_ENABLED_BY": "app/algenta-sdk-sync"}, "expect": {"decision": "enable", "update_branch": "false"}},
+    {"name": "this App's inert arm on a queue-ready pull request re-enters enable for recovery", "env": {"MERGE_STATE": "CLEAN", "MERGE_QUEUE": "true", "AUTO_MERGE_ENABLED_BY": "app/algenta-sdk-sync"}, "expect": {"decision": "enable", "update_branch": "false"}},
+    {"name": "already queued is an idempotent skip", "env": {"MERGE_QUEUE": "true", "IN_MERGE_QUEUE": "true"}, "expect": {"decision": "skip", "reason_contains": "already in the merge queue", "update_branch": "false"}},
     {"name": "BEHIND, armed by a human: left alone", "env": {"MERGE_STATE": "BEHIND", "AUTO_MERGE_ENABLED_BY": "0xamlab"}, "expect": {"decision": "skip", "reason_contains": "already enabled, by 0xamlab", "update_branch": "false"}},
     {"name": "BLOCKED (checks pending, up to date) is not BEHIND", "env": {"MERGE_STATE": "BLOCKED"}, "expect": {"decision": "enable", "update_branch": "false"}},
 

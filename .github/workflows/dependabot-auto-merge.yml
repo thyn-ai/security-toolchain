@@ -45,6 +45,18 @@
 # is APPROVED with zero unresolved threads. An auto-merge a human enabled is never touched, in
 # either direction (`autoMergeRequest.enabledBy`, matched against `app_slug`).
 #
+# Merge queue. `gh pr merge --auto` sends enablePullRequestAutoMerge even when it detects a merge
+# queue; it does not send enqueuePullRequest. On algenta-sdk #230/#236/#237 that left an inert
+# autoMergeRequest until a human disabled it and explicitly enqueued the pull request. The enable
+# step therefore guards non-queue gh with --match-head-commit and gives a new queue arm an explicit
+# enablePullRequestAutoMerge mergeMethod and expectedHeadOid. It re-reads the pull request and,
+# when queue-ready (CLEAN, HAS_HOOKS or UNSTABLE, the same states gh treats as immediately
+# mergeable), calls GraphQL enqueuePullRequest with expectedHeadOid. Pending checks retain that arm,
+# as GitHub documents for "Merge when ready". An inert arm this App owns re-enters that step rather
+# than being skipped, so a later run enqueues it without disabling it first. A queue entry is a
+# no-op; another actor's autoMergeRequest is left alone. The queue, not merge_method, chooses the
+# merge strategy of a queued pull request (AutoMergeRequest.mergeMethod says the same).
+#
 # The merge is enabled with an installation token of the org's `algenta-sdk-sync` GitHub App, not
 # with GITHUB_TOKEN, on purpose. GitHub, "Triggering a workflow from a workflow"
 # (https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow#triggering-a-workflow-from-a-workflow):
@@ -188,7 +200,7 @@ jobs:
             query($owner: String!, $name: String!, $number: Int!) {
               repository(owner: $owner, name: $name) {
                 autoMergeAllowed
-                pullRequest(number: $number) { isMergeQueueEnabled }
+                pullRequest(number: $number) { isMergeQueueEnabled isInMergeQueue }
               }
             }
           GRAPHQL
@@ -196,6 +208,7 @@ jobs:
           setting="$(gh api graphql -F owner="${GITHUB_REPOSITORY%/*}" -F name="${GITHUB_REPOSITORY#*/}" -F number="$PR_NUMBER" -f query="$setting_query")"
           allow="$(jq -r '.data.repository.autoMergeAllowed' <<<"$setting")"
           queue="$(jq -r '.data.repository.pullRequest.isMergeQueueEnabled' <<<"$setting")"
+          in_queue="$(jq -r '.data.repository.pullRequest.isInMergeQueue' <<<"$setting")"
           # GitHub recomputes mergeability after a push and reports UNKNOWN meanwhile; a BEHIND
           # read as UNKNOWN would go without its branch update, so the read is repeated a few times.
           for attempt in 1 2 3 4; do
@@ -229,6 +242,7 @@ jobs:
           {
             echo "allow_auto_merge=$allow"
             echo "merge_queue=$queue"
+            echo "in_merge_queue=$in_queue"
             echo "state=$(jq -r '.state | ascii_downcase' <<<"$pr")"
             echo "draft=$(jq -r '.isDraft' <<<"$pr")"
             echo "cross_repository=$(jq -r '.isCrossRepository' <<<"$pr")"
@@ -266,6 +280,7 @@ jobs:
           AUTO_MERGE_ENABLED_BY: ${{ steps.facts.outputs.auto_merge_enabled_by }}
           MERGE_STATE: ${{ steps.facts.outputs.merge_state }}
           MERGE_QUEUE: ${{ steps.facts.outputs.merge_queue }}
+          IN_MERGE_QUEUE: ${{ steps.facts.outputs.in_merge_queue }}
           HEAD_SHA: ${{ steps.facts.outputs.head_sha }}
           UPDATE_TYPE: ${{ steps.metadata.outputs.update-type }}
           AUTO_MERGE_MAJORS: ${{ inputs.auto_merge_majors }}
@@ -323,6 +338,7 @@ jobs:
           [ "$CROSS_REPOSITORY" != "true" ] || skip "the head branch is in another repository"
           [ "$PR_STATE" = "open" ] || skip "the pull request is $PR_STATE"
           [ "$PR_DRAFT" != "true" ] || skip "the pull request is a draft"
+          [ "$IN_MERGE_QUEUE" != "true" ] || skip "the pull request is already in the merge queue"
 
           # --- an auto-merge already enabled --------------------------------------------------
           # This App's own arm is good for the head codna approved: a new head (whoever pushed
@@ -342,6 +358,13 @@ jobs:
               fi
               [ "$UNRESOLVED_THREADS" = "0" ] || disarm "under the approval, $UNRESOLVED_THREADS unresolved review thread(s)"
               [ "$MERGE_STATE" != "BEHIND" ] || [ "$MERGE_QUEUE" = "true" ] || update_branch=true
+              # A queue-backed arm can be inert: gh pr merge --auto records the arm but never
+              # calls enqueuePullRequest. Re-enter the idempotent enable step, which enqueues
+              # this App's arm when ready and leaves it waiting otherwise. Never disable it first.
+              if [ "$MERGE_QUEUE" = "true" ]; then
+                finish enable ""
+                exit 0
+              fi
               skip "auto-merge is already enabled, by $AUTO_MERGE_ENABLED_BY (this App), and its conditions still hold"
               ;;
             *) skip "auto-merge is already enabled, by $AUTO_MERGE_ENABLED_BY; a human's decision is never overridden" ;;
@@ -494,9 +517,14 @@ jobs:
           fi
 
       - name: Enable auto-merge
-        # `gh pr merge --auto` enables auto-merge when requirements are still outstanding, and
-        # merges right away when the pull request already meets every one of them -- the same
-        # gate, already satisfied. Either way the merge is attributed to the App.
+        # Non-queue repositories keep gh's normal auto-merge behaviour, guarded by the exact head
+        # Decide approved. A new queue arm instead names its method and head in an explicit
+        # enablePullRequestAutoMerge mutation: gh pr merge --auto can record MERGE despite --squash
+        # and never calls enqueuePullRequest (algenta-sdk #230/#236/#237). Once the pull request is
+        # queue-ready, call enqueuePullRequest with that same expected head. If checks are pending,
+        # retain the exact-head arm: GitHub enqueues it when ready, and a later run can recover it.
+        # Re-entry is idempotent: an existing queue entry or this App's arm needs no second enable;
+        # another actor's arm is left untouched and is never disabled to recover the queue.
         if: steps.decide.outputs.decision == 'enable'
         env:
           GH_TOKEN: ${{ steps.mint.outputs.token }}
@@ -506,23 +534,155 @@ jobs:
           BASIS: ${{ steps.decide.outputs.update_type_basis }}
           MERGE_STATE: ${{ steps.facts.outputs.merge_state }}
           HEAD_SHA: ${{ steps.facts.outputs.head_sha }}
+          APP_SLUG: ${{ inputs.app_slug }}
         run: |
           set -euo pipefail
-          gh pr merge "$PR_NUMBER" -R "$GITHUB_REPOSITORY" --auto "--${MERGE_METHOD}"
-          after="$(gh pr view "$PR_NUMBER" -R "$GITHUB_REPOSITORY" --json state,autoMergeRequest --jq '"state=\(.state | ascii_downcase) auto_merge_enabled_by=\(.autoMergeRequest.enabledBy.login // "-")"')"
-          echo "::notice title=dependabot-auto-merge::#${PR_NUMBER}: ${UPDATE_TYPE} (${BASIS}) -- auto-merge (${MERGE_METHOD}) requested for head ${HEAD_SHA}; merge state was ${MERGE_STATE}; now ${after}"
-          {
-            echo "### dependabot-auto-merge -- #${PR_NUMBER}"
-            echo
-            echo "| | |"
-            echo "|---|---|"
-            echo "| update type | \`${UPDATE_TYPE}\` |"
-            echo "| classified | ${BASIS} |"
-            echo "| merge method | \`${MERGE_METHOD}\` |"
-            echo "| head | \`${HEAD_SHA}\` |"
-            echo "| merge state before | \`${MERGE_STATE}\` |"
-            echo "| after | \`${after}\` |"
-          } >> "$GITHUB_STEP_SUMMARY"
+          read_query="$(cat <<'GRAPHQL'
+            query($owner: String!, $name: String!, $number: Int!) {
+              repository(owner: $owner, name: $name) {
+                pullRequest(number: $number) {
+                  id state headRefOid isMergeQueueEnabled isInMergeQueue mergeStateStatus
+                  autoMergeRequest { enabledBy { login __typename } }
+                  mergeQueueEntry { id state position }
+                }
+              }
+            }
+          GRAPHQL
+          )"
+          enable_query="$(cat <<'GRAPHQL'
+            mutation($id: ID!, $head: GitObjectID!, $method: PullRequestMergeMethod!) {
+              enablePullRequestAutoMerge(
+                input: {pullRequestId: $id, mergeMethod: $method, expectedHeadOid: $head}
+              ) { clientMutationId }
+            }
+          GRAPHQL
+          )"
+          enqueue_query="$(cat <<'GRAPHQL'
+            mutation($id: ID!, $head: GitObjectID!) {
+              enqueuePullRequest(input: {pullRequestId: $id, expectedHeadOid: $head}) {
+                mergeQueueEntry { id state position }
+              }
+            }
+          GRAPHQL
+          )"
+          read_pr() {
+            gh api graphql -F owner="${GITHUB_REPOSITORY%/*}" -F name="${GITHUB_REPOSITORY#*/}" -F number="$PR_NUMBER" -f query="$read_query" \
+              | jq -e '.data.repository.pullRequest // error("pull request disappeared while enabling auto-merge")'
+          }
+          field() {
+            jq -r "$1" <<<"$current"
+          }
+          require_current_head() {
+            local actual
+            actual="$(field '.headRefOid')"
+            if [ "$actual" != "$HEAD_SHA" ]; then
+              echo "::error title=dependabot-auto-merge::#${PR_NUMBER}: head changed from ${HEAD_SHA} to ${actual}; refusing to enable or enqueue a different head"
+              exit 1
+            fi
+          }
+          this_apps_arm() {
+            [ "$(field '.autoMergeRequest.enabledBy.__typename // empty')" = "Bot" ] || return 1
+            case "$(field '.autoMergeRequest.enabledBy.login // empty')" in
+              "$APP_SLUG"|"${APP_SLUG}[bot]"|"app/${APP_SLUG}") return 0 ;;
+              *) return 1 ;;
+            esac
+          }
+          refresh_after() {
+            after="state=$(field '.state | ascii_downcase') auto_merge_enabled_by=$(field '.autoMergeRequest.enabledBy.login // "-"') merge_state=$(field '.mergeStateStatus') in_merge_queue=$(field '.isInMergeQueue')"
+          }
+          finish() {
+            local outcome="$1"
+            refresh_after
+            echo "::notice title=dependabot-auto-merge::#${PR_NUMBER}: ${UPDATE_TYPE} (${BASIS}) -- ${outcome}; head ${HEAD_SHA}; merge state was ${MERGE_STATE}; now ${after}"
+            {
+              echo "### dependabot-auto-merge -- #${PR_NUMBER}"
+              echo
+              echo "| | |"
+              echo "|---|---|"
+              echo "| update type | \`${UPDATE_TYPE}\` |"
+              echo "| classified | ${BASIS} |"
+              echo "| merge method | \`${MERGE_METHOD}\` |"
+              echo "| head | \`${HEAD_SHA}\` |"
+              echo "| merge state before | \`${MERGE_STATE}\` |"
+              echo "| outcome | ${outcome} |"
+              echo "| after | \`${after}\` |"
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          }
+          fail() {
+            echo "::error title=dependabot-auto-merge::#${PR_NUMBER}: $1"
+            exit 1
+          }
+          [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] || fail "refusing an invalid expected head SHA"
+          case "$MERGE_METHOD" in
+            squash) merge_method_enum=SQUASH ;;
+            merge) merge_method_enum=MERGE ;;
+            rebase) merge_method_enum=REBASE ;;
+            *) fail "unknown merge method ${MERGE_METHOD}" ;;
+          esac
+          current="$(read_pr)"
+          require_current_head
+          case "$(field '.state')" in
+            MERGED) finish "already merged" ;;
+            OPEN) ;;
+            *) fail "the pull request is not open" ;;
+          esac
+          [ "$(field '.isInMergeQueue')" != "true" ] || finish "already in the merge queue"
+          if [ "$(field '.autoMergeRequest != null')" = "true" ] && ! this_apps_arm; then
+            finish "left auto-merge enabled by $(field '.autoMergeRequest.enabledBy.login // "another actor"') untouched"
+          fi
+
+          pr_id="$(field '.id')"
+          [ -n "$pr_id" ] || fail "the pull request has no GraphQL node id"
+          if [ "$(field '.autoMergeRequest == null')" = "true" ]; then
+            enable_failed=false
+            if [ "$(field '.isMergeQueueEnabled')" = "true" ]; then
+              # Do not let gh choose the queue arm's method: name both the method and the head.
+              if ! gh api graphql -F id="$pr_id" -F head="$HEAD_SHA" -F method="$merge_method_enum" -f query="$enable_query" >/dev/null; then
+                enable_failed=true
+              fi
+            else
+              if ! gh pr merge "$PR_NUMBER" -R "$GITHUB_REPOSITORY" --auto "--${MERGE_METHOD}" --match-head-commit "$HEAD_SHA"; then
+                enable_failed=true
+              fi
+            fi
+            # A concurrent actor may have enabled auto-merge first. Re-read before deciding: its
+            # ownership, not an "already enabled" mutation error, determines the safe outcome.
+            current="$(read_pr)"
+            require_current_head
+            [ "$(field '.state')" != "MERGED" ] || finish "merged after its requirements were already met"
+            [ "$(field '.isInMergeQueue')" != "true" ] || finish "added to the merge queue"
+            if [ "$(field '.autoMergeRequest != null')" = "true" ] && ! this_apps_arm; then
+              finish "left auto-merge enabled by $(field '.autoMergeRequest.enabledBy.login // "another actor"') untouched"
+            fi
+            if [ "$(field '.autoMergeRequest == null')" = "true" ] && [ "$enable_failed" = "true" ]; then
+              fail "the enable operation failed and no auto-merge was recorded"
+            fi
+            this_apps_arm || fail "the enable operation returned without recording this App's auto-merge"
+          fi
+
+          [ "$(field '.isMergeQueueEnabled')" = "true" ] || finish "auto-merge (${MERGE_METHOD}) enabled with the exact head guard"
+          case "$(field '.mergeStateStatus')" in
+            CLEAN|HAS_HOOKS|UNSTABLE) ;;
+            *) finish "auto-merge (${MERGE_METHOD}) enabled with the exact head guard; waiting for required checks before the merge queue" ;;
+          esac
+
+          if ! gh api graphql -F id="$pr_id" -F head="$HEAD_SHA" -f query="$enqueue_query" \
+            | jq -e '.data.enqueuePullRequest.mergeQueueEntry // error("enqueuePullRequest returned no merge queue entry")' >/dev/null; then
+            # A concurrent request may have won the enqueue race. Only that verified outcome is an
+            # idempotent success; every other mutation failure remains an explicit job failure.
+            current="$(read_pr)"
+            require_current_head
+            [ "$(field '.isInMergeQueue')" = "true" ] && finish "added to the merge queue by a concurrent request"
+            [ "$(field '.state')" = "MERGED" ] && finish "merged by a concurrent request"
+            fail "enqueuePullRequest failed and the pull request is not in the merge queue"
+          fi
+          current="$(read_pr)"
+          if [ "$(field '.state')" != "MERGED" ]; then
+            require_current_head
+            [ "$(field '.isInMergeQueue')" = "true" ] || fail "enqueuePullRequest returned but the pull request is not in the merge queue"
+          fi
+          finish "added to the merge queue with the exact head guard"
 
       - name: Disarm
         # This App's own auto-merge no longer rests on codna's approval of the current head
