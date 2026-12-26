@@ -145,7 +145,7 @@ jobs:
         # org, or the key was rotated) must not end the job on the action's bare error: the
         # Propagate step sees an empty token and explains what to fix.
         continue-on-error: true
-        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.5.0
         with:
           # The numeric App id (public). v3 marks `app-id` deprecated in favour of `client-id`;
           # both feed the same JWT issuer field, so keeping the sibling workflow's input costs
