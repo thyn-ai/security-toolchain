@@ -19,8 +19,8 @@ JOB = DOC["jobs"]["release-please"]
 STEPS = JOB["steps"]
 CONFIG = json.loads((REPO / "release-please-config.json").read_text(encoding="utf-8"))
 MANIFEST = json.loads((REPO / ".release-please-manifest.json").read_text(encoding="utf-8"))
-MINT_ACTION = "actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc"
-RELEASE_ACTION = "googleapis/release-please-action@668c1de704f17c706ec89857d41bc761a4835d9a"
+MINT_ACTION = "actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e"
+RELEASE_ACTION = "googleapis/release-please-action@27f1e904f8f8f51ba798e71484ab92895a74d0dc"
 MINTED = "${{ steps.app-token.outputs.token }}"
 
 

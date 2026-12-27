@@ -61,7 +61,7 @@ SWEEP_STEPS = SWEEP["steps"]
 ALL_STEPS = STEPS + SWEEP_STEPS
 
 SHA = "c" * 40
-MINT_ACTION = "actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc"
+MINT_ACTION = "actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e"
 METADATA_ACTION = "dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98"
 TOKEN_PERMISSIONS = {
     "permission-contents": "write",
